@@ -1,13 +1,12 @@
 require('dotenv').config();
 const bcrypt = require('bcrypt');
-const mongoose = require('mongoose');
-const { env } = require('../config/env');
-const { User } = require('../models/User.model');
+const { sequelize, User } = require('../models');
 
 const SALT_ROUNDS = 10;
 
 async function seed() {
-  await mongoose.connect(env.mongoUri);
+  await sequelize.authenticate();
+  await sequelize.sync();
 
   const principalEmail = 'principal@school.test';
   const teacherEmail = 'teacher@school.test';
@@ -15,37 +14,31 @@ async function seed() {
 
   const hash = await bcrypt.hash(password, SALT_ROUNDS);
 
-  await User.findOneAndUpdate(
-    { email: principalEmail },
-    {
-      $setOnInsert: {
-        name: 'Principal User',
-        email: principalEmail,
-        passwordHash: hash,
-        role: 'principal',
-      },
+  await User.findOrCreate({
+    where: { email: principalEmail },
+    defaults: {
+      name: 'Principal User',
+      email: principalEmail,
+      passwordHash: hash,
+      role: 'principal',
     },
-    { upsert: true }
-  );
+  });
 
-  await User.findOneAndUpdate(
-    { email: teacherEmail },
-    {
-      $setOnInsert: {
-        name: 'Teacher User',
-        email: teacherEmail,
-        passwordHash: hash,
-        role: 'teacher',
-      },
+  await User.findOrCreate({
+    where: { email: teacherEmail },
+    defaults: {
+      name: 'Teacher User',
+      email: teacherEmail,
+      passwordHash: hash,
+      role: 'teacher',
     },
-    { upsert: true }
-  );
+  });
 
   console.log('Seed complete.');
   console.log(`Principal: ${principalEmail} / ${password}`);
   console.log(`Teacher:   ${teacherEmail} / ${password}`);
 
-  await mongoose.disconnect();
+  await sequelize.close();
 }
 
 seed().catch((e) => {

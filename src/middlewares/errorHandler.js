@@ -1,6 +1,6 @@
-const mongoose = require('mongoose');
 const multer = require('multer');
 const { ZodError } = require('zod');
+const { ValidationError } = require('sequelize');
 
 function errorHandler(err, req, res, next) {
   if (res.headersSent) {
@@ -15,8 +15,12 @@ function errorHandler(err, req, res, next) {
     });
   }
 
-  if (err instanceof mongoose.Error.CastError) {
-    return res.status(400).json({ success: false, message: 'Invalid id' });
+  if (err instanceof ValidationError) {
+    return res.status(400).json({
+      success: false,
+      message: 'Validation failed',
+      errors: err.errors.map((e) => ({ path: e.path, message: e.message })),
+    });
   }
 
   if (err instanceof multer.MulterError) {

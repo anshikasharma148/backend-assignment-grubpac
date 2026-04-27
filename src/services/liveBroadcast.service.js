@@ -1,17 +1,17 @@
-const mongoose = require('mongoose');
-const { User } = require('../models/User.model');
-const { ContentSlot } = require('../models/ContentSlot.model');
-const { ContentSchedule } = require('../models/ContentSchedule.model');
-const { Content } = require('../models/Content.model');
+const { User, ContentSlot, ContentSchedule, Content } = require('../models');
 const {
   pickActiveSegmentIndex,
   sortSegmentsForRotation,
 } = require('./scheduling.service');
 
+function isNumericTeacherId(v) {
+  return v !== undefined && v !== null && /^\d+$/.test(String(v).trim());
+}
+
 function toPublicContent(doc) {
   if (!doc) return null;
   return {
-    id: doc._id.toString(),
+    id: String(doc.id),
     title: doc.title,
     description: doc.description || undefined,
     subject: doc.subject,
@@ -22,7 +22,8 @@ function toPublicContent(doc) {
 
 function isInWindow(now, start, end) {
   if (!start || !end) return false;
-  return now >= start.getTime() && now <= end.getTime();
+  const t = now instanceof Date ? now.getTime() : now;
+  return t >= start.getTime() && t <= end.getTime();
 }
 
 /**
@@ -31,24 +32,24 @@ function isInWindow(now, start, end) {
 async function getLiveForTeacher(teacherIdRaw, subjectFilterRaw, now = new Date()) {
   const empty = { message: 'No content available', data: null };
 
-  if (!mongoose.Types.ObjectId.isValid(teacherIdRaw)) {
+  if (!isNumericTeacherId(teacherIdRaw)) {
     return empty;
   }
 
-  const teacher = await User.findById(teacherIdRaw);
+  const teacher = await User.findByPk(Number(String(teacherIdRaw).trim()));
   if (!teacher || teacher.role !== 'teacher') {
     return empty;
   }
 
-  const teacherId = teacher._id;
+  const teacherId = teacher.id;
   const nowMs = now.getTime();
 
-  const slotQuery = { teacherId };
+  const slotWhere = { teacherId };
   if (subjectFilterRaw && String(subjectFilterRaw).trim()) {
-    slotQuery.subject = String(subjectFilterRaw).toLowerCase().trim();
+    slotWhere.subject = String(subjectFilterRaw).toLowerCase().trim();
   }
 
-  const slots = await ContentSlot.find(slotQuery);
+  const slots = await ContentSlot.findAll({ where: slotWhere });
   if (!slots.length) {
     return empty;
   }
@@ -56,15 +57,18 @@ async function getLiveForTeacher(teacherIdRaw, subjectFilterRaw, now = new Date(
   const items = [];
 
   for (const slot of slots) {
-    const schedules = await ContentSchedule.find({ slotId: slot._id }).populate('contentId');
+    const schedules = await ContentSchedule.findAll({
+      where: { slotId: slot.id },
+      include: [{ model: Content, as: 'content', required: true }],
+    });
     const segments = [];
     for (const sch of schedules) {
-      const c = sch.contentId;
+      const c = sch.content;
       if (!c || c.status !== 'approved') continue;
       if (!isInWindow(now, c.startTime, c.endTime)) continue;
       segments.push({
         rotationOrder: sch.rotationOrder,
-        contentId: c._id.toString(),
+        contentId: String(c.id),
         durationMinutes: sch.durationMinutes,
         _content: c,
       });

@@ -1,9 +1,8 @@
-const mongoose = require('mongoose');
-const { env } = require('./env');
+const { sequelize } = require('./database');
 
 async function connectDb() {
-  mongoose.set('strictQuery', true);
-  await mongoose.connect(env.mongoUri);
+  await sequelize.authenticate();
+  await sequelize.sync();
 }
 
-module.exports = { connectDb };
+module.exports = { connectDb, sequelize };

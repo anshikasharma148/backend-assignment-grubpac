@@ -4,7 +4,7 @@ Content Broadcasting System — Architecture Notes
 1) Authentication & RBAC
 ------------------------
 - Passwords are hashed with bcrypt (10 rounds). JWTs are signed with HS256 using JWT_SECRET.
-- Login returns a Bearer token. Protected routes use middleware that verifies the token, loads the user by `sub` claim, and attaches `req.user` { id, role, name, email }.
+- Login returns a Bearer token. Protected routes use middleware that verifies the token, loads the user by `sub` claim (numeric user id as string), and attaches `req.user` { id, role, name, email }.
 - Role enforcement: `requireRole('principal')` or `requireRole('teacher')` after `requireAuth()`.
 - Principal: list/filter content, pending queue, approve, reject.
 - Teacher: upload content, list own content, fetch own item by id.
@@ -13,45 +13,45 @@ Content Broadcasting System — Architecture Notes
 2) Subject-based design
 -----------------------
 - Each broadcast group is a ContentSlot keyed by (teacherId, subject) — unique compound index.
-- All rotation items for that subject share the same slot anchor time (`createdAt`).
+- All rotation items for that subject share the same slot anchor time (`created_at` on the slot row).
 - Optional query `?subject=` on the public API restricts results to that subject; unknown subject yields no slots → empty response (not an error), per requirements.
 
 3) Upload handling
 ------------------
 - multer writes files under ./uploads with generated filenames. Max size 10MB; MIME whitelist: JPEG, PNG, GIF.
-- Stored paths: absolute `filePath` for server use; `fileUrl` is a relative URL served via GET /uploads/... (static).
-- On upload: upsert ContentSlot, create Content (status pending), create ContentSchedule linking content to slot with rotationOrder and durationMinutes.
+- Stored paths: absolute `file_path` for server use; `file_url` is a relative URL served via GET /uploads/... (static).
+- On upload: upsert ContentSlot (findOrCreate), create Content (status pending), create ContentSchedule linking content to slot with rotation_order and duration_minutes.
 
 4) Approval workflow
 ----------------------
-- New uploads are status `pending`. Principal PATCH approve → `approved`, sets approvedBy/approvedAt, clears rejectionReason.
-- Principal PATCH reject → `rejected`, requires JSON `{ "reason": "..." }`, clears approvedBy/approvedAt.
+- New uploads are status `pending`. Principal PATCH approve → `approved`, sets approved_by/approved_at, clears rejection_reason.
+- Principal PATCH reject → `rejected`, requires JSON `{ "reason": "..." }`, clears approved_by/approved_at.
 - Only `approved` content can appear on the public live API; pending/rejected never exposed there.
 
 5) Scheduling / rotation logic (anchor-based)
 ---------------------------------------------
-- Eligible items for a slot: ContentSchedule rows for that slot whose populated Content is `approved`, has both `startTime` and `endTime`, and current time lies in [startTime, endTime].
-- Segments are sorted by `rotationOrder` ascending, then `contentId` string for a stable tie-break.
-- Cycle length C = sum of (durationMinutes * 60 * 1000) for all eligible segments in that slot.
-- Anchor: ContentSlot.createdAt (fixed when the slot row was first created for that teacher+subject).
+- Eligible items for a slot: ContentSchedule rows for that slot whose joined Content is `approved`, has both `start_time` and `end_time`, and current time lies in [startTime, endTime].
+- Segments are sorted by `rotation_order` ascending, then `contentId` string for a stable tie-break.
+- Cycle length C = sum of (duration_minutes * 60 * 1000) for all eligible segments in that slot.
+- Anchor: ContentSlot.created_at (fixed when the slot row was first created for that teacher+subject).
 - Elapsed within cycle: elapsedMs = ((nowMs - anchorMs) % C + C) % C.
 - Walk segments in order; the segment whose [cursor, cursor+duration) contains elapsedMs is the active one. If C === 0 or no segments → no live item for that subject.
 - Rotation loops indefinitely modulo the cycle.
 
-6) Database design (MongoDB vs SQL tables)
-----------------------------------------
-- User ↔ SQL users (email unique index).
-- Content ↔ SQL content (references uploadedBy User; optional start/end for visibility window).
-- ContentSlot ↔ content_slots (subject + teacherId unique).
-- ContentSchedule ↔ content_schedule (contentId unique → one schedule row per content item).
-- Deviation from brief: assignment suggested PostgreSQL/MySQL; this implementation uses MongoDB + Mongoose for the same relationships via ObjectId refs and indexes.
+6) Database design (MySQL + Sequelize)
+--------------------------------------
+- Tables: `users`, `contents`, `content_slots`, `content_schedules` (see Sequelize models in `src/models/index.js`).
+- User: email unique; role enum principal/teacher.
+- Content: FK `uploaded_by` → users.id, optional `approved_by`, status enum, file metadata, optional start/end window.
+- ContentSlot: unique (subject, teacher_id).
+- ContentSchedule: unique `content_id` (one schedule row per content item), FK `slot_id` → content_slots.
 
 7) Folder structure
 -------------------
 - src/server.js — connect DB, listen.
 - src/app.js — Express app, middleware, route mounting (public /content/live before protected /content).
-- src/config — env, db, swagger.
-- src/models — Mongoose schemas.
+- src/config — env, database (sequelize instance), db (authenticate + sync), swagger.
+- src/models — Sequelize model definitions and associations (`index.js`).
 - src/middlewares — auth, upload, notFound, errorHandler.
 - src/services — auth, content, live broadcast, scheduling (pure rotation math).
 - src/controllers — thin HTTP layer.
@@ -60,12 +60,13 @@ Content Broadcasting System — Architecture Notes
 
 8) Middleware usage
 -------------------
-- helmet, cors, json parser, static uploads, JWT auth, role checks, multer on upload route, rate limit on public live, centralized Zod validation in controllers, centralized error handler (Zod, CastError, Multer).
+- helmet, cors, json parser, static uploads, JWT auth, role checks, multer on upload route, rate limit on public live, centralized Zod validation in controllers, centralized error handler (Zod, Sequelize ValidationError, Multer).
 
 9) Scalability / future work
 ----------------------------
 - Cache GET /content/live/:teacherId in Redis keyed by teacherId+subject with short TTL (e.g. 30–60s).
 - Move file storage to S3; keep DB rows pointing at object keys.
 - Background queue for virus scanning or transcoding after upload.
-- Horizontal scaling: stateless API behind a load balancer; sticky sessions not required; MongoDB replica set; signed URLs for media instead of local static.
+- Horizontal scaling: stateless API behind a load balancer; sticky sessions not required; managed MySQL / read replicas; signed URLs for media instead of local static.
 - Pagination already supported on principal list (page/limit).
+- Replace `sequelize.sync()` with versioned migrations for production.

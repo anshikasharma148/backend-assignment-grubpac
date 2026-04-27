@@ -1,11 +1,11 @@
 const bcrypt = require('bcrypt');
-const { User } = require('../models/User.model');
+const { User } = require('../models');
 const { signToken } = require('../utils/jwt');
 
 const SALT_ROUNDS = 10;
 
 async function registerTeacher({ name, email, password }) {
-  const existing = await User.findOne({ email: email.toLowerCase() });
+  const existing = await User.findOne({ where: { email: email.toLowerCase() } });
   if (existing) {
     const err = new Error('Email already registered');
     err.statusCode = 409;
@@ -22,7 +22,10 @@ async function registerTeacher({ name, email, password }) {
 }
 
 async function login({ email, password }) {
-  const user = await User.findOne({ email: email.toLowerCase() }).select('+passwordHash');
+  const user = await User.findOne({
+    where: { email: email.toLowerCase() },
+    attributes: ['id', 'name', 'email', 'role', 'passwordHash'],
+  });
   if (!user) {
     const err = new Error('Invalid credentials');
     err.statusCode = 401;
@@ -38,14 +41,15 @@ async function login({ email, password }) {
 }
 
 function toAuthResponse(user) {
-  const token = signToken({ sub: user._id.toString(), role: user.role });
+  const plain = user.get ? user.get({ plain: true }) : user;
+  const token = signToken({ sub: String(plain.id), role: plain.role });
   return {
     token,
     user: {
-      id: user._id.toString(),
-      name: user.name,
-      email: user.email,
-      role: user.role,
+      id: String(plain.id),
+      name: plain.name,
+      email: plain.email,
+      role: plain.role,
     },
   };
 }

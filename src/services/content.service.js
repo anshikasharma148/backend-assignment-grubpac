@@ -1,12 +1,14 @@
-const mongoose = require('mongoose');
 const path = require('path');
-const { Content } = require('../models/Content.model');
-const { ContentSlot } = require('../models/ContentSlot.model');
-const { ContentSchedule } = require('../models/ContentSchedule.model');
+const { sequelize, Content, ContentSlot, ContentSchedule, User } = require('../models');
+
 function parseDateOrNull(v) {
   if (v === undefined || v === null || v === '') return null;
   const d = new Date(v);
   return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function isNumericId(v) {
+  return v !== undefined && v !== null && /^\d+$/.test(String(v));
 }
 
 async function createContentFromUpload({
@@ -26,6 +28,7 @@ async function createContentFromUpload({
     throw err;
   }
 
+  const teacherIdNum = Number(teacherId);
   const subjectNorm = String(subject).toLowerCase().trim();
   const start = parseDateOrNull(startTime);
   const end = parseDateOrNull(endTime);
@@ -36,64 +39,97 @@ async function createContentFromUpload({
   const order = Number(rotationOrder);
   const rotationOrderNum = Number.isFinite(order) && order >= 0 ? Math.floor(order) : 0;
 
-  const slot = await ContentSlot.findOneAndUpdate(
-    { subject: subjectNorm, teacherId },
-    { $setOnInsert: { subject: subjectNorm, teacherId } },
-    { new: true, upsert: true }
-  );
+  let createdContent;
+  const t = await sequelize.transaction();
+  try {
+    const [slot] = await ContentSlot.findOrCreate({
+      where: { subject: subjectNorm, teacherId: teacherIdNum },
+      defaults: { subject: subjectNorm, teacherId: teacherIdNum },
+      transaction: t,
+    });
 
-  const content = await Content.create({
-    title: String(title).trim(),
-    description: description != null ? String(description).trim() : '',
-    subject: subjectNorm,
-    filePath: file.path,
-    fileUrl: relUrl,
-    fileType: file.mimetype,
-    fileSize: file.size,
-    uploadedBy: teacherId,
-    status: 'pending',
-    startTime: start,
-    endTime: end,
+    createdContent = await Content.create(
+      {
+        title: String(title).trim(),
+        description: description != null ? String(description).trim() : '',
+        subject: subjectNorm,
+        filePath: file.path,
+        fileUrl: relUrl,
+        fileType: file.mimetype,
+        fileSize: file.size,
+        uploadedById: teacherIdNum,
+        status: 'pending',
+        startTime: start,
+        endTime: end,
+      },
+      { transaction: t }
+    );
+
+    await ContentSchedule.create(
+      {
+        contentId: createdContent.id,
+        slotId: slot.id,
+        rotationOrder: rotationOrderNum,
+        durationMinutes,
+      },
+      { transaction: t }
+    );
+
+    await t.commit();
+  } catch (e) {
+    await t.rollback();
+    throw e;
+  }
+
+  return Content.findByPk(createdContent.id, {
+    include: [{ model: User, as: 'uploadedBy', attributes: ['id', 'name', 'email'] }],
   });
-
-  await ContentSchedule.create({
-    contentId: content._id,
-    slotId: slot._id,
-    rotationOrder: rotationOrderNum,
-    durationMinutes,
-  });
-
-  return content.populate('uploadedBy', 'name email');
 }
 
 async function listMine(teacherId) {
-  return Content.find({ uploadedBy: teacherId }).sort({ createdAt: -1 });
+  return Content.findAll({
+    where: { uploadedById: Number(teacherId) },
+    order: [['createdAt', 'DESC']],
+  });
 }
 
 async function listForPrincipal({ status, subject, uploadedBy, page = 1, limit = 20 }) {
   const q = {};
   if (status) q.status = status;
   if (subject) q.subject = String(subject).toLowerCase().trim();
-  if (uploadedBy && mongoose.Types.ObjectId.isValid(uploadedBy)) {
-    q.uploadedBy = uploadedBy;
+  if (uploadedBy && isNumericId(uploadedBy)) {
+    q.uploadedById = Number(uploadedBy);
   }
   const skip = (Math.max(1, page) - 1) * Math.min(100, Math.max(1, limit));
   const lim = Math.min(100, Math.max(1, limit));
   const [items, total] = await Promise.all([
-    Content.find(q).populate('uploadedBy', 'name email').sort({ createdAt: -1 }).skip(skip).limit(lim),
-    Content.countDocuments(q),
+    Content.findAll({
+      where: q,
+      include: [{ model: User, as: 'uploadedBy', attributes: ['id', 'name', 'email'] }],
+      order: [['createdAt', 'DESC']],
+      offset: skip,
+      limit: lim,
+    }),
+    Content.count({ where: q }),
   ]);
   return { items, total, page: Math.max(1, page), limit: lim };
 }
 
 async function listPending() {
-  return Content.find({ status: 'pending' })
-    .populate('uploadedBy', 'name email')
-    .sort({ createdAt: -1 });
+  return Content.findAll({
+    where: { status: 'pending' },
+    include: [{ model: User, as: 'uploadedBy', attributes: ['id', 'name', 'email'] }],
+    order: [['createdAt', 'DESC']],
+  });
 }
 
 async function approveContent(contentId, principalId) {
-  const content = await Content.findById(contentId);
+  if (!isNumericId(contentId)) {
+    const err = new Error('Content not found');
+    err.statusCode = 404;
+    throw err;
+  }
+  const content = await Content.findByPk(contentId);
   if (!content) {
     const err = new Error('Content not found');
     err.statusCode = 404;
@@ -104,16 +140,27 @@ async function approveContent(contentId, principalId) {
     err.statusCode = 400;
     throw err;
   }
-  content.status = 'approved';
-  content.approvedBy = principalId;
-  content.approvedAt = new Date();
-  content.rejectionReason = null;
-  await content.save();
-  return content.populate(['uploadedBy', 'approvedBy'], 'name email');
+  await content.update({
+    status: 'approved',
+    approvedById: Number(principalId),
+    approvedAt: new Date(),
+    rejectionReason: null,
+  });
+  return Content.findByPk(content.id, {
+    include: [
+      { model: User, as: 'uploadedBy', attributes: ['id', 'name', 'email'] },
+      { model: User, as: 'approvedBy', attributes: ['id', 'name', 'email'] },
+    ],
+  });
 }
 
 async function rejectContent(contentId, reason) {
-  const content = await Content.findById(contentId);
+  if (!isNumericId(contentId)) {
+    const err = new Error('Content not found');
+    err.statusCode = 404;
+    throw err;
+  }
+  const content = await Content.findByPk(contentId);
   if (!content) {
     const err = new Error('Content not found');
     err.statusCode = 404;
@@ -129,23 +176,33 @@ async function rejectContent(contentId, reason) {
     err.statusCode = 400;
     throw err;
   }
-  content.status = 'rejected';
-  content.rejectionReason = String(reason).trim();
-  content.approvedBy = null;
-  content.approvedAt = null;
-  await content.save();
-  return content.populate('uploadedBy', 'name email');
+  await content.update({
+    status: 'rejected',
+    rejectionReason: String(reason).trim(),
+    approvedById: null,
+    approvedAt: null,
+  });
+  return Content.findByPk(content.id, {
+    include: [{ model: User, as: 'uploadedBy', attributes: ['id', 'name', 'email'] }],
+  });
 }
 
 async function getByIdForRole(contentId, user) {
-  const content = await Content.findById(contentId).populate('uploadedBy', 'name email');
+  if (!isNumericId(contentId)) {
+    const err = new Error('Content not found');
+    err.statusCode = 404;
+    throw err;
+  }
+  const content = await Content.findByPk(contentId, {
+    include: [{ model: User, as: 'uploadedBy', attributes: ['id', 'name', 'email'] }],
+  });
   if (!content) {
     const err = new Error('Content not found');
     err.statusCode = 404;
     throw err;
   }
-  const ownerId = content.uploadedBy?._id?.toString();
-  if (user.role === 'teacher' && ownerId !== user.id) {
+  const ownerId = String(content.uploadedById);
+  if (user.role === 'teacher' && ownerId !== String(user.id)) {
     const err = new Error('Forbidden');
     err.statusCode = 403;
     throw err;

@@ -1,11 +1,11 @@
 # Content Broadcasting System (Backend)
 
-Node.js (Express) + MongoDB backend for teacher uploads, principal approval, and a **public** teacher-scoped live feed with **per-subject rotation**.
+Node.js (Express) + **MySQL** backend for teacher uploads, principal approval, and a **public** teacher-scoped live feed with **per-subject rotation**.
 
 ## Tech stack
 
 - Node.js 18+, Express 4
-- MongoDB + Mongoose
+- **MySQL 8+** + Sequelize 6 (`mysql2` driver)
 - JWT auth, bcrypt passwords
 - multer (local `uploads/`), Zod validation
 - Swagger UI at `/api-docs`
@@ -13,27 +13,27 @@ Node.js (Express) + MongoDB backend for teacher uploads, principal approval, and
 
 ## Assumptions / deviations
 
-- **Database:** Assignment text lists PostgreSQL/MySQL; this repo uses **MongoDB** as requested for your build. Relational concepts map to collections (see [architecture-notes.txt](architecture-notes.txt)).
-- **Teacher id in public URL:** Use the teacher’s MongoDB `_id` hex string, e.g. `GET /content/live/507f1f77bcf86cd799439011`.
+- **Schema:** On startup the app runs `sequelize.sync()` so tables are created automatically (fine for dev/demo). For production, replace with explicit migrations.
+- **Teacher id in public URL:** Use the teacher’s numeric user id, e.g. `GET /content/live/2`.
 - **Status `uploaded`:** New items enter the principal queue as **`pending`** immediately after upload (simple one-step submit).
 - **Deployment / demo video / Postman:** Add your own links before form submission.
 
 ## Setup
 
-1. Install [MongoDB](https://www.mongodb.com/docs/manual/installation/) locally or use Atlas and set `MONGODB_URI`.
+1. Install [MySQL 8](https://dev.mysql.com/doc/refman/8.0/en/installing.html) locally (or a hosted instance) and create an empty database, e.g. `content_broadcast`.
 
 2. Clone and install:
 
 ```bash
-cd backend-assignment
+cd backend-assignment-grubpac
 cp .env.example .env
-# edit .env — set MONGODB_URI and a strong JWT_SECRET
+# edit .env — set DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD, JWT_SECRET
 npm install
 npm run seed
 npm run dev
 ```
 
-Default server: `http://localhost:3000`
+Default server: `http://localhost:3000` (or your `PORT` in `.env`).
 
 ## Scripts
 
@@ -64,7 +64,7 @@ Use header: `Authorization: Bearer <token>`
   Fields: `file` (required), `title`, `subject`, optional `description`, `startTime`, `endTime` (ISO strings), `rotationDurationMinutes` (default 5), `rotationOrder` (default 0).  
   **Without both `startTime` and `endTime`, content never goes live** (even if approved).
 - `GET /content/mine` — own uploads with status
-- `GET /content/:id` — own content by id
+- `GET /content/:id` — own content by id (numeric id)
 
 ### Principal (JWT + principal role)
 
@@ -82,7 +82,7 @@ Use header: `Authorization: Bearer <token>`
 
 ## Swagger
 
-Open `http://localhost:3000/api-docs` after starting the server.
+Open `http://localhost:<PORT>/api-docs` after starting the server.
 
 ## Edge cases (public API)
 

@@ -1,5 +1,5 @@
 const { verifyToken } = require('../utils/jwt');
-const { User } = require('../models/User.model');
+const { User } = require('../models');
 
 function requireAuth() {
   return async (req, res, next) => {
@@ -10,11 +10,11 @@ function requireAuth() {
     const token = header.slice(7);
     try {
       const decoded = verifyToken(token);
-      const user = await User.findById(decoded.sub);
+      const user = await User.findByPk(decoded.sub);
       if (!user) {
         return res.status(401).json({ success: false, message: 'User not found' });
       }
-      req.user = { id: user._id.toString(), role: user.role, email: user.email, name: user.name };
+      req.user = { id: String(user.id), role: user.role, email: user.email, name: user.name };
       next();
     } catch {
       return res.status(401).json({ success: false, message: 'Invalid or expired token' });
