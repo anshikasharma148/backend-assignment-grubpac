@@ -35,6 +35,16 @@ npm run dev
 
 Default server: `http://localhost:3000` (or your `PORT` in `.env`).
 
+### Deploy on Render (or any PaaS)
+
+The Web Service **does not include MySQL**. `DB_HOST=127.0.0.1` only works on your own machine. Create a **hosted MySQL** (PlanetScale, Aiven, Railway, etc.), then in Render **Environment** set:
+
+`DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `JWT_SECRET`, and `NODE_ENV=production`.
+
+If the provider requires TLS, set `DB_SSL=true` (and `DB_SSL_REJECT_UNAUTHORIZED=false` only if their docs say to).
+
+After the first successful deploy, run **`npm run seed`** once against that database (e.g. Render **Shell** with the same env, or from your PC with production `DB_*`) so demo users exist.
+
 ## Scripts
 
 | Command        | Description                    |
